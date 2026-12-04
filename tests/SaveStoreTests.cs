@@ -70,14 +70,14 @@ namespace MyJianghuSaveEditor
             bytes[offset + 3] = (byte)((value >> 24) & 0xFF);
         }
 
-        private static byte[] BuildSyntheticSave(uint coin, uint silver, bool includeT00)
+        private static byte[] BuildSyntheticSave(uint coin, uint silver, bool includeT00, int t13Width = 0, bool framed = false)
         {
             int count = SaveStore.TableCount;
             int headerSize = SaveStore.HeaderSize;
             int[] sizes = SaveStore.TableSizes;
 
-            int total = headerSize + (count * 4) + (includeT00 ? sizes[0] : 0) + sizes[61];
-            byte[] bytes = new byte[total];
+            int total = headerSize + (count * 4) + (includeT00 ? sizes[0] : 0) + t13Width + sizes[61];
+            byte[] bytes = new byte[total + (framed ? 16 : 0)];
             int pos = headerSize;
 
             for (int i = 0; i < count; i++)
@@ -90,6 +90,13 @@ namespace MyJianghuSaveEditor
                     WriteUInt32LE(bytes, pos + 0x14, 8U);
                     WriteUInt32LE(bytes, pos + 0x38, coin);
                     pos += sizes[0];
+                }
+                else if (i == 13 && t13Width > 0)
+                {
+                    WriteUInt32LE(bytes, pos, 1U);
+                    pos += 4;
+                    WriteUInt32LE(bytes, pos + t13Width - 4, 456U);
+                    pos += t13Width;
                 }
                 else if (i == 61)
                 {
@@ -105,6 +112,12 @@ namespace MyJianghuSaveEditor
                     WriteUInt32LE(bytes, pos, 0U);
                     pos += 4;
                 }
+            }
+            if (framed)
+            {
+                Encoding.ASCII.GetBytes("MJHSVFT1").CopyTo(bytes, total);
+                WriteUInt32LE(bytes, total + 8, 2U);
+                WriteUInt32LE(bytes, total + 12, (uint)total);
             }
             return bytes;
         }
@@ -242,6 +255,20 @@ namespace MyJianghuSaveEditor
             AssertTrue(SaveStore.ReadCoinOrZero(title) == 0U, "ReadCoinOrZero returns 0 on title save");
             AssertTrue(SaveStore.ReadCoinOrZero(story) == 777777U, "ReadCoinOrZero reads story coin");
             AssertTrue(SaveStore.ReadSilverOrZero(story) == 88888U, "ReadSilverOrZero reads silver");
+            byte[] oldT13 = BuildSyntheticSave(777777U, 33333U, true, 0x350);
+            byte[] newT13 = BuildSyntheticSave(777777U, 44444U, true, 0x4d0, true);
+            AssertTrue(SaveStore.ReadSilverOrZero(oldT13) == 33333U, "ReadSilverOrZero follows the legacy T13 width");
+            AssertTrue(SaveStore.ReadSilverOrZero(newT13) == 44444U, "ReadSilverOrZero follows the expanded T13 width");
+            int legacyTail = oldT13.Length - 16;
+            Encoding.ASCII.GetBytes("MJHSVFT1").CopyTo(oldT13, legacyTail);
+            WriteUInt32LE(oldT13, legacyTail + 8, 2U);
+            WriteUInt32LE(oldT13, legacyTail + 12, 0U);
+            AssertTrue(SaveStore.ReadSilverOrZero(oldT13) == 0x53484a4dU, "ReadSilverOrZero keeps legacy data with a footer-like tail of mismatched length");
+            WriteUInt32LE(oldT13, legacyTail + 8, 3U);
+            WriteUInt32LE(oldT13, legacyTail + 12, (uint)legacyTail);
+            AssertTrue(SaveStore.ReadSilverOrZero(oldT13) == 0x53484a4dU, "ReadSilverOrZero keeps legacy data with a footer-like tail of mismatched version");
+            WriteUInt32LE(newT13, newT13.Length - 4, 0U);
+            AssertThrows<InvalidDataException>(delegate { SaveStore.ValidateSaveBytes(newT13); }, "ValidateSaveBytes rejects bad footer length");
 
             AssertThrows<InvalidDataException>(delegate { SaveStore.ValidateSaveBytes(null); }, "ValidateSaveBytes rejects null");
             AssertThrows<InvalidDataException>(delegate { SaveStore.ValidateSaveBytes(new byte[0]); }, "ValidateSaveBytes rejects empty");

@@ -7,6 +7,8 @@
   const HEADER_SIZE = 0x2f8;
   const TABLE_COUNT = 62;
   const MAX_RECORDS = 500000;
+  const FOOTER_SIZE = 16;
+  const FRAMED_VERSION = 2;
   const TABLE_SIZES = [
     0x2280, 0x18, 0x20, 0x20, 0x20, 0x18, 0x38, 0x28, 0x80, 0x18, 0x20, 0x20,
     0x68, 0x350, 0x20, 0x20, 0x48, 0x18, 0x18, 0x28, 0x48, 0x260, 0x120, 0x28,
@@ -79,6 +81,7 @@
 
   const ENCODER = new TextEncoder();
   const DECODER = new TextDecoder('utf-8', { fatal: false });
+  const FOOTER_MAGIC = ENCODER.encode('MJHSVFT1');
 
   function toBytes(input) {
     if (input instanceof Uint8Array) return input;
@@ -164,56 +167,67 @@
     return -1;
   }
 
-  function validate(input) {
-    const errors = [];
-    let bytes;
-    try {
-      bytes = toBytes(input);
-    } catch (e) {
-      return { ok: false, errors: [e.message] };
+  function tableRecordSize(index, version) {
+    return index === 13 && version === FRAMED_VERSION ? 0x4d0 : TABLE_SIZES[index];
+  }
+
+  function scan(bytes) {
+    let end = bytes.length;
+    let saveVersion = 0;
+    const footer = end - FOOTER_SIZE;
+    if (footer >= 0 && FOOTER_MAGIC.every((value, i) => bytes[footer + i] === value) &&
+        readU32(bytes, footer + 8) === FRAMED_VERSION && readU32(bytes, footer + 12) === footer) {
+      saveVersion = FRAMED_VERSION;
+      end = footer;
     }
     const minSize = HEADER_SIZE + TABLE_COUNT * 4;
-    if (bytes.length < minSize) {
-      return { ok: false, errors: [`파일 길이가 최소 크기 ${minSize}바이트보다 작습니다.`] };
+    if (end < minSize) {
+      throw new Error(`파일 길이가 최소 크기 ${minSize}바이트보다 작습니다.`);
     }
     let off = HEADER_SIZE;
+    const layout = [];
     for (let i = 0; i < TABLE_COUNT; i++) {
-      if (off + 4 > bytes.length) {
-        errors.push(`T${String(i).padStart(2, '0')} 레코드 수 영역이 잘렸습니다.`);
-        break;
+      if (off + 4 > end) {
+        throw new Error(`T${String(i).padStart(2, '0')} 레코드 수 영역이 잘렸습니다.`);
       }
       const count = readU32(bytes, off);
       off += 4;
       if (count > MAX_RECORDS) {
-        errors.push(`T${String(i).padStart(2, '0')} 레코드 수가 최대치를 넘습니다.`);
-        break;
+        throw new Error(`T${String(i).padStart(2, '0')} 레코드 수가 최대치를 넘습니다.`);
       }
-      const areaSize = count * TABLE_SIZES[i];
-      if (off + areaSize > bytes.length) {
-        errors.push(`T${String(i).padStart(2, '0')} 레코드 영역이 잘렸습니다.`);
-        break;
+      const recordSize = tableRecordSize(i, saveVersion);
+      const areaSize = count * recordSize;
+      if (off + areaSize > end) {
+        throw new Error(`T${String(i).padStart(2, '0')} 레코드 영역이 잘렸습니다.`);
       }
+      layout.push({ count, off, recordSize });
       off += areaSize;
     }
-    if (!errors.length && off !== bytes.length) {
-      errors.push(`파일 끝 위치가 맞지 않습니다. 예상 ${off}, 실제 ${bytes.length}.`);
+    if (off !== end) {
+      throw new Error(`세이브 본문 끝 위치가 맞지 않습니다. 예상 ${off}, 실제 ${end}.`);
     }
-    return { ok: errors.length === 0, errors };
+    return { saveVersion, layout };
+  }
+
+  function validate(input) {
+    try {
+      scan(toBytes(input));
+      return { ok: true, errors: [] };
+    } catch (e) {
+      return { ok: false, errors: [e.message] };
+    }
   }
 
   function parse(input) {
     const bytes = toBytes(input);
-    const check = validate(bytes);
-    if (!check.ok) throw new Error(check.errors.join(' '));
+    const { saveVersion, layout } = scan(bytes);
     const model = {
+      saveVersion,
       headerBytes: new Uint8Array(bytes.subarray(0, HEADER_SIZE)),
       tables: []
     };
-    let off = HEADER_SIZE;
     for (let i = 0; i < TABLE_COUNT; i++) {
-      const count = readU32(bytes, off);
-      off += 4;
-      const recordSize = TABLE_SIZES[i];
+      let { count, off, recordSize } = layout[i];
       const records = [];
       for (let r = 0; r < count; r++) {
         records.push(new Uint8Array(bytes.subarray(off, off + recordSize)));
@@ -231,7 +245,8 @@
       const table = model.tables[i];
       total += table.records.length * table.recordSize;
     }
-    const out = new Uint8Array(total);
+    const hasFooter = model.saveVersion === FRAMED_VERSION;
+    const out = new Uint8Array(total + (hasFooter ? FOOTER_SIZE : 0));
     out.set(model.headerBytes.subarray(0, HEADER_SIZE), 0);
     let off = HEADER_SIZE;
     for (let i = 0; i < TABLE_COUNT; i++) {
@@ -242,6 +257,11 @@
         out.set(table.records[r].subarray(0, table.recordSize), off);
         off += table.recordSize;
       }
+    }
+    if (hasFooter) {
+      out.set(FOOTER_MAGIC, off);
+      writeU32(out, off + 8, FRAMED_VERSION);
+      writeU32(out, off + 12, off);
     }
     return out;
   }
@@ -763,13 +783,14 @@
 
   function createDemoSave() {
     const model = {
+      saveVersion: FRAMED_VERSION,
       headerBytes: new Uint8Array(HEADER_SIZE),
       tables: []
     };
     for (let i = 0; i < TABLE_COUNT; i++) {
       model.tables.push({
         index: i,
-        recordSize: TABLE_SIZES[i],
+        recordSize: tableRecordSize(i, model.saveVersion),
         nameKo: tableName(i),
         records: []
       });

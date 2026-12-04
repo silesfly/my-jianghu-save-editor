@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""몽강호 세이브 에디터 v1.1.2 — Python CLI 및 로컬 루프백 서버 (표준 라이브러리 전용)."""
+"""몽강호 세이브 에디터 v1.1.3 — Python CLI 및 로컬 루프백 서버 (표준 라이브러리 전용)."""
 
 from __future__ import annotations
 
@@ -27,6 +27,9 @@ from pathlib import Path
 HEADER_SIZE = 0x2F8
 TABLE_COUNT = 62
 MAX_RECORDS = 500_000
+FOOTER = struct.Struct("<8sII")
+FOOTER_MAGIC = b"MJHSVFT1"
+FRAMED_VERSION = 2
 
 TABLE_SIZES = [
     0x2280, 0x18, 0x20, 0x20, 0x20, 0x18, 0x38, 0x28, 0x80, 0x18, 0x20, 0x20,
@@ -123,40 +126,53 @@ def _read_fixed_str(buf: bytes | bytearray | memoryview, offset: int, length: in
     return raw.decode(encoding, "replace")
 
 
+def _record_size(index: int, save_version: int) -> int:
+    return 0x4D0 if index == 13 and save_version == FRAMED_VERSION else TABLE_SIZES[index]
+
+
 class SaveDoc:
     """Save.sav 무손실 메모리 모델."""
 
-    def __init__(self, header: bytes | bytearray, tables: list[list[bytearray]]) -> None:
+    def __init__(self, header: bytes | bytearray, tables: list[list[bytearray]], save_version: int = 0) -> None:
         self.header = bytearray(header)
         self.tables = [[bytearray(r) for r in rows] for rows in tables]
+        self.save_version = save_version
 
     @classmethod
     def parse(cls, data: bytes | bytearray | memoryview) -> "SaveDoc":
         if not isinstance(data, (bytes, bytearray, memoryview)):
             raise ValidationError("세이브 데이터는 바이트 형식이어야 합니다.")
         raw = bytes(data)
-        if len(raw) < MIN_SAV:
+        end = len(raw)
+        save_version = 0
+        footer_offset = end - FOOTER.size
+        if footer_offset >= 0:
+            magic, version, payload_size = FOOTER.unpack_from(raw, footer_offset)
+            if magic == FOOTER_MAGIC and version == FRAMED_VERSION and payload_size == footer_offset:
+                end = footer_offset
+                save_version = version
+        if end < MIN_SAV:
             raise ValidationError(f"파일 크기가 최소 길이({MIN_SAV}바이트)보다 작습니다.")
         header = raw[:HEADER_SIZE]
         off = HEADER_SIZE
         tables: list[list[bytearray]] = []
         for i in range(TABLE_COUNT):
-            if off + 4 > len(raw):
+            if off + 4 > end:
                 raise ValidationError(f"테이블 T{i:02d} 레코드 개수 영역이 잘렸습니다.")
             count = _u32(raw, off)
             off += 4
             if count > MAX_RECORDS:
                 raise ValidationError(f"테이블 T{i:02d} 레코드 개수({count})가 허용 상한을 초과합니다.")
-            sz = TABLE_SIZES[i]
+            sz = _record_size(i, save_version)
             total = count * sz
-            if off + total > len(raw):
+            if off + total > end:
                 raise ValidationError(f"테이블 T{i:02d} 본문 영역이 잘렸습니다.")
             rows = [bytearray(raw[off + r * sz: off + (r + 1) * sz]) for r in range(count)]
             tables.append(rows)
             off += total
-        if off != len(raw):
-            raise ValidationError(f"파일 끝 오프셋이 일치하지 않습니다 (예상 {off}, 실제 {len(raw)}).")
-        return cls(header, tables)
+        if off != end:
+            raise ValidationError(f"세이브 본문 끝 위치가 일치하지 않습니다 (예상 {off}, 실제 {end}).")
+        return cls(header, tables, save_version)
 
     def serialize(self) -> bytes:
         self.validate()
@@ -166,6 +182,8 @@ class SaveDoc:
             parts.append(struct.pack("<I", len(rows)))
             for r in rows:
                 parts.append(bytes(r))
+        if self.save_version == FRAMED_VERSION:
+            parts.append(FOOTER.pack(FOOTER_MAGIC, self.save_version, sum(map(len, parts))))
         return b"".join(parts)
 
     def validate(self) -> None:
@@ -178,7 +196,7 @@ class SaveDoc:
             if len(rows) > MAX_RECORDS:
                 raise ValidationError(f"테이블 T{i:02d} 레코드 수가 상한을 초과합니다.")
             for r in rows:
-                if len(r) != TABLE_SIZES[i]:
+                if len(r) != _record_size(i, self.save_version):
                     raise ValidationError(f"테이블 T{i:02d} 레코드 크기가 올바르지 않습니다.")
 
     def record_count(self, tbl: int) -> int:
@@ -195,7 +213,7 @@ class SaveDoc:
     def add_record(self, tbl: int) -> int:
         if self.record_count(tbl) >= MAX_RECORDS:
             raise ValidationError("레코드 수 상한에 도달했습니다.")
-        self.tables[tbl].append(bytearray(TABLE_SIZES[tbl]))
+        self.tables[tbl].append(bytearray(_record_size(tbl, self.save_version)))
         return len(self.tables[tbl]) - 1
 
     def remove_record(self, tbl: int, idx: int) -> None:
@@ -612,7 +630,7 @@ def create_demo_save() -> bytes:
     )
     tables[T21] = [t21]
 
-    doc = SaveDoc(header, tables)
+    doc = SaveDoc(header, tables, FRAMED_VERSION)
     doc.add_item(1001, 5, 8)
     doc.add_item(1106, 3, 8)
     doc.add_item(70108, 1, 8)
@@ -917,7 +935,7 @@ def _find_html_path(explicit_html: str | None = None) -> Path:
         if p.is_file():
             return p
         raise MyjhError(f"지정한 HTML 파일을 찾을 수 없습니다: {p}")
-    rel = Path("dist") / "MyJianghuSaveEditor-v1.1.2.html"
+    rel = Path("dist") / "MyJianghuSaveEditor-v1.1.3.html"
     for base in (Path(__file__).resolve().parent, Path.cwd().resolve()):
         c = base / rel
         if c.is_file():

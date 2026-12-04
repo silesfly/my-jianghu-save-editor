@@ -6,6 +6,7 @@ import io
 import json
 import os
 import shutil
+import struct
 import sys
 import tempfile
 import threading
@@ -128,6 +129,37 @@ class TestCliAndServer(unittest.TestCase):
             if ed._u32(rec, 0x14) == 0 and ed._u32(rec, 0x18) == 1001
         )
         self.assertEqual(total, 9999)
+
+    def test_cli_edit_updates_the_framed_save_length(self) -> None:
+        save_path = Path(self.td, "Save.sav")
+        t13 = b"\x6b" * 0x4D0
+        prefix = bytes(0x2F8 + 13 * 4) + struct.pack("<I", 1) + t13 + bytes(47 * 4)
+        body = prefix + struct.pack("<I", 0)
+        save_path.write_bytes(body + struct.pack("<8sII", b"MJHSVFT1", 2, len(body)))
+
+        rc, out = self._run_cli(["edit", str(save_path), "--gold", "222"])
+        self.assertEqual(rc, 0, out)
+        changed = save_path.read_bytes()
+        self.assertEqual(changed[:len(prefix)], prefix)
+        self.assertEqual(changed[-16:], struct.pack("<8sII", b"MJHSVFT1", 2, len(body) + 0x28))
+        self.assertEqual(ed.SaveDoc.parse(changed).get_currency("gold"), 222)
+
+    def test_cli_preserves_legacy_record_bytes_that_resemble_a_footer(self) -> None:
+        prefix = bytes(0x2F8 + 61 * 4) + struct.pack("<I", 2)
+        silver = bytearray(0x28)
+        struct.pack_into("<III", silver, 0x10, 2, 2, 222)
+        payload = prefix + silver + bytes(0x18)
+        updated = bytearray(payload)
+        struct.pack_into("<I", updated, len(prefix) + 0x18, 777)
+
+        for version, payload_length in ((2, 0), (3, len(payload))):
+            with self.subTest(version=version):
+                save_path = Path(self.td, f"legacy-{version}.sav")
+                tail = struct.pack("<8sII", b"MJHSVFT1", version, payload_length)
+                save_path.write_bytes(payload + tail)
+                rc, out = self._run_cli(["edit", str(save_path), "--silver", "777"])
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(save_path.read_bytes(), updated + tail)
 
     def test_game_running_and_sha_mismatch_and_symlink_guards(self) -> None:
         p = os.path.join(self.td, "Save.sav")

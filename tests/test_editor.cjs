@@ -53,7 +53,7 @@ test('Language & Hygiene Audit', () => {
     'src/editor-core.js',
     'src/editor-ui.js',
     'src/editor-page.html',
-    'dist/MyJianghuSaveEditor-v1.1.2.html'
+    'dist/MyJianghuSaveEditor-v1.1.3.html'
   ]) {
     const text = fs.readFileSync(path.join(ROOT, rel), 'utf8');
     assert.ok(!HANZI_RE.test(text), `${rel}: contains Hanzi`);
@@ -61,7 +61,7 @@ test('Language & Hygiene Audit', () => {
     assert.ok(!text.includes('실험적'), `${rel}: contains forbidden word`);
   }
 
-  const distPath = path.join(DIST, 'MyJianghuSaveEditor-v1.1.2.html');
+  const distPath = path.join(DIST, 'MyJianghuSaveEditor-v1.1.3.html');
   const distText = fs.readFileSync(distPath, 'utf8');
   const distSize = fs.statSync(distPath).size;
 
@@ -74,8 +74,6 @@ test('Language & Hygiene Audit', () => {
 
 test('Catalog Completeness', () => {
   assert.ok(Array.isArray(Catalog.items) && Catalog.items.length >= 3800);
-  assert.strictEqual(Catalog.meta && Catalog.meta.gameVersion, 'v1.3.5');
-  assert.strictEqual(Catalog.meta && Catalog.meta.steamBuildId, '26914657');
   for (const it of Catalog.items) {
     assert.ok(Number.isInteger(it.limitNum) && it.limitNum > 0, `item ${it.id} missing limitNum`);
   }
@@ -84,6 +82,7 @@ test('Catalog Completeness', () => {
   assert.ok(Catalog.roles && Object.keys(Catalog.roles).length >= 3200);
   assert.strictEqual(Core.getRoleName(1000001260), '전소륙');
   assert.ok(Core.searchCatalog('items', '경험단', '', 20).length > 0);
+  assert.ok(Core.searchCatalog('gifts', '금검표령', '', 20).some((gift) => gift.id === 21647));
   const silver = Codec.COMMON_CURRENCIES.find((c) => c.id === 'silver');
   const gold = Codec.COMMON_CURRENCIES.find((c) => c.id === 'gold');
   const tongling = Codec.COMMON_CURRENCIES.find((c) => c.id === 'tonglingyu');
@@ -96,6 +95,12 @@ test('Catalog Completeness', () => {
   assert.strictEqual(maxHp && maxHp.label, '최대 생명력');
   assert.strictEqual(lidao && lidao.label, '근력');
   assert.strictEqual(lingqiao && lingqiao.label, '민첩');
+});
+
+test('NPC labels include names from all packaged role tables', () => {
+  assert.strictEqual(Core.getRoleName(1000012020), '연비붕');
+  assert.strictEqual(Core.getRoleName(6001), '당로판');
+  assert.strictEqual(Core.getRoleName(9001), '지비');
 });
 
 test('Synthetic Demo Save & Validation', () => {
@@ -114,6 +119,56 @@ test('Synthetic Demo Save & Validation', () => {
   const tooMany = Buffer.from(demo);
   tooMany.writeUInt32LE(Codec.MAX_RECORDS + 1, Codec.HEADER_SIZE);
   assert.strictEqual(Codec.validate(tooMany).ok, false);
+});
+
+test('Legacy record bytes that resemble a footer round-trip unchanged', () => {
+  const countOffset = 0x2f8 + 61 * 4;
+  const legacy = Buffer.alloc(countOffset + 4 + 0x28);
+  legacy.writeUInt32LE(1, countOffset);
+  const tail = legacy.length - 16;
+  legacy.write('MJHSVFT1', tail, 'ascii');
+  for (const [version, payloadLength] of [[2, 0], [3, tail]]) {
+    legacy.writeUInt32LE(version, tail + 8);
+    legacy.writeUInt32LE(payloadLength, tail + 12);
+    assert.deepStrictEqual(Buffer.from(Codec.serialize(Codec.parse(legacy))), legacy);
+  }
+});
+
+test('Editing saves preserves the unframed and framed T13 layouts', () => {
+  const t13 = 0x2f8 + 4 * 14;
+  for (const [width, framed] of [[0x350, false], [0x4d0, true]]) {
+    const bodySize = 0x2f8 + 4 * 62 + width + 0x28;
+    const bytes = Buffer.alloc(bodySize + (framed ? 16 : 0));
+    bytes.writeUInt32LE(1, t13 - 4);
+    bytes.writeUInt32LE(456, t13 + width - 4);
+    const t61 = bodySize - 0x28;
+    bytes.writeUInt32LE(1, t61 - 4);
+    bytes.writeUInt32LE(2, t61 + 0x10);
+    bytes.writeUInt32LE(2, t61 + 0x14);
+    bytes.writeUInt32LE(144, t61 + 0x18);
+    if (framed) {
+      bytes.write('MJHSVFT1', bodySize, 'ascii');
+      bytes.writeUInt32LE(2, bodySize + 8);
+      bytes.writeUInt32LE(bodySize, bodySize + 12);
+    }
+
+    const session = Core.createSession();
+    session.loadBytes(bytes);
+    assert.strictEqual(session.getSummary().commonCurrencies.silver, 144);
+    assert.deepStrictEqual(Buffer.from(session.toBytes()), bytes);
+    session.setRawU32(13, 0, width - 4, 789);
+    const expected = Buffer.from(bytes);
+    expected.writeUInt32LE(789, t13 + width - 4);
+    assert.deepStrictEqual(Buffer.from(session.toBytes()), expected);
+
+    if (framed) {
+      bytes.writeUInt32LE(3, bodySize + 8);
+      assert.strictEqual(Codec.validate(bytes).ok, false);
+      bytes.writeUInt32LE(2, bodySize + 8);
+      bytes.writeUInt32LE(bodySize - 1, bodySize + 12);
+      assert.strictEqual(Codec.validate(bytes).ok, false);
+    }
+  }
 });
 
 test('All Codec & Session Mutations + Bounds Enforcement', () => {

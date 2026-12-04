@@ -62,6 +62,8 @@ namespace MyJianghuSaveEditor
         public const int HeaderSize = 0x2F8;
         public const int TableCount = 62;
         public const int MaxRecords = 500000;
+        private const int FooterSize = 16;
+        private const uint FramedVersion = 2;
 
         public static readonly int[] TableSizes = new int[62]
         {
@@ -336,6 +338,11 @@ namespace MyJianghuSaveEditor
 
         public static void ValidateSaveBytes(byte[] data)
         {
+            GetLastTableCountOffset(data);
+        }
+
+        private static int GetLastTableCountOffset(byte[] data)
+        {
             if (data == null)
             {
                 throw new InvalidDataException("Save data is null.");
@@ -344,37 +351,49 @@ namespace MyJianghuSaveEditor
             {
                 throw new InvalidDataException("Save data exceeds maximum allowed size.");
             }
-            long minimum = (long)HeaderSize + ((long)TableCount * 4L);
-            if ((long)data.Length < minimum)
+            int end = data.Length;
+            int footer = end - FooterSize;
+            bool hasFooter = footer >= 0 && Encoding.ASCII.GetString(data, footer, 8) == "MJHSVFT1" &&
+                BitConverter.ToUInt32(data, footer + 8) == FramedVersion &&
+                BitConverter.ToUInt32(data, footer + 12) == (uint)footer;
+            if (hasFooter)
+            {
+                end = footer;
+            }
+            if (end < HeaderSize + TableCount * 4)
             {
                 throw new InvalidDataException("Save data is smaller than minimum header length.");
             }
 
-            long off = HeaderSize;
+            int off = HeaderSize;
+            int countOffset = off;
             for (int i = 0; i < TableCount; i++)
             {
-                if (off + 4L > data.Length)
+                if (off + 4 > end)
                 {
                     throw new InvalidDataException("Table count truncated.");
                 }
-                uint count = BitConverter.ToUInt32(data, (int)off);
-                off += 4L;
+                countOffset = off;
+                uint count = BitConverter.ToUInt32(data, off);
+                off += 4;
                 if (count > (uint)MaxRecords)
                 {
                     throw new InvalidDataException("Table record count exceeds limit.");
                 }
-                long bodyBytes = (long)count * (long)TableSizes[i];
-                if (off + bodyBytes > data.Length)
+                int recordSize = i == 13 && hasFooter ? 0x4D0 : TableSizes[i];
+                long bodyBytes = (long)count * recordSize;
+                if (off + bodyBytes > end)
                 {
                     throw new InvalidDataException("Table body truncated.");
                 }
-                off += bodyBytes;
+                off += (int)bodyBytes;
             }
 
-            if (off != data.Length)
+            if (off != end)
             {
                 throw new InvalidDataException("Unexpected trailing bytes in save data.");
             }
+            return countOffset;
         }
 
         public static uint ReadCoinOrZero(byte[] data)
@@ -390,27 +409,18 @@ namespace MyJianghuSaveEditor
 
         public static uint ReadSilverOrZero(byte[] data)
         {
-            ValidateSaveBytes(data);
-            int off = HeaderSize;
-            for (int i = 0; i < TableCount; i++)
+            int countOffset = GetLastTableCountOffset(data);
+            uint count = BitConverter.ToUInt32(data, countOffset);
+            int sz = TableSizes[TableCount - 1];
+            for (uint r = 0; r < count; r++)
             {
-                uint count = BitConverter.ToUInt32(data, off);
-                off += 4;
-                int sz = TableSizes[i];
-                if (i == TableCount - 1)
+                int rec = countOffset + 4 + ((int)r * sz);
+                uint key = BitConverter.ToUInt32(data, rec + 0x10);
+                uint funcType = BitConverter.ToUInt32(data, rec + 0x14);
+                if (key == 2 && funcType == 2)
                 {
-                    for (uint r = 0; r < count; r++)
-                    {
-                        int rec = off + ((int)r * sz);
-                        uint key = BitConverter.ToUInt32(data, rec + 0x10);
-                        uint funcType = BitConverter.ToUInt32(data, rec + 0x14);
-                        if (key == 2 && funcType == 2)
-                        {
-                            return BitConverter.ToUInt32(data, rec + 0x18);
-                        }
-                    }
+                    return BitConverter.ToUInt32(data, rec + 0x18);
                 }
-                off += (int)count * sz;
             }
             return 0;
         }

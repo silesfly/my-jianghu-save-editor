@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Extract My Jianghu (몽강호) catalog data from REA Lua tables.
+"""Extract My Jianghu (몽강호) catalog data from Unity TextAssets and Korean labels.
 
+Run with UnityPy installed, or use ``uv run --with UnityPy python3 tools/extract_catalog.py``.
 Outputs: src/catalog-data.js
 """
 
@@ -28,15 +29,14 @@ KO_PATCH = Path(
         str(REA_DIR / "ko_patch_v1_0" / "DreamRivakes_Data" / "StreamingAssets" / "LuaProject"),
     )
 )
-VANILLA = REA_DIR / "vanilla_lua"
+BUILD_ID = "27119386"
+GAME_ASSETS = REA_DIR / f"update_{BUILD_ID}" / "resources.assets"
+ROLE_ASSETS = ("Role.lua", "Role1.lua", "Role2.lua", "Role3.lua")
 
 KO_LANG_DIR = KO_PATCH / "data" / "language"
 _ITEM_UPPER = KO_PATCH / "data" / "Item.lua.txt"
 _ITEM_LOWER = KO_PATCH / "data" / "item.lua.txt"
 ITEM_FILE = _ITEM_UPPER if _ITEM_UPPER.exists() else _ITEM_LOWER
-MARTIAL_FILE = VANILLA / "Martial.lua"
-GIFT_FILE = VANILLA / "Gift.lua"
-ROLE_FILE = VANILLA / "Role.lua"
 
 OUT_FILE = ROOT / "src" / "catalog-data.js"
 
@@ -226,6 +226,13 @@ def parse_field(body: str, field: str):
     return raw
 
 
+def table_rows(text: str, name: str):
+    table = locate_table(text, name)
+    if not table:
+        raise RuntimeError(f"Lua table not found: {name}")
+    return iter_entries(table)
+
+
 # ---------------------------------------------------------------------------
 # Korean language map
 # ---------------------------------------------------------------------------
@@ -233,6 +240,15 @@ def parse_field(body: str, field: str):
 LANG_LINE_RE = re.compile(
     r'^\s*\[(\d+)\]\s*=\s*"((?:[^"\\]|\\.)*)"', re.MULTILINE
 )
+
+KO_NAME_ADDITIONS = {
+    1119001: "화광동진·화",
+    1119003: "도은무명·화",
+    1119201: "금검표령",
+    1119203: "금검표령·화",
+    1119205: "현검공롱",
+    1119207: "현검공롱·화",
+}
 
 
 def load_ko_lang() -> dict[int, str]:
@@ -252,6 +268,10 @@ def load_ko_lang() -> dict[int, str]:
             value = unescape_lua_string(m.group(2))
             lang[key] = value
     return lang
+
+
+def translated_name(body: str, ko_lang: dict[int, str]) -> str | None:
+    return clean_name(ko_lang.get(parse_field(body, "NameID")))
 
 
 # ---------------------------------------------------------------------------
@@ -369,13 +389,17 @@ def map_depart(value) -> str:
 # ---------------------------------------------------------------------------
 
 
-def load_items(ko_lang: dict[int, str]) -> list[dict]:
-    if not ITEM_FILE.exists():
-        print(f"[warn] item file missing: {ITEM_FILE}", file=sys.stderr)
-        return []
+def load_item_names(ko_lang: dict[int, str]) -> dict[int, str]:
+    names = {}
+    for base_id, body in table_rows(ITEM_FILE.read_text(encoding="utf-8"), "Item"):
+        name = clean_name(parse_field(body, "ItemName")) or translated_name(body, ko_lang)
+        if name is not None:
+            names[base_id] = name
+    return names
 
-    text = ITEM_FILE.read_text(encoding="utf-8", errors="replace")
 
+def load_items(text: str, ko_lang: dict[int, str]) -> list[dict]:
+    names = load_item_names(ko_lang)
     default_rank = "RT_White"
     default_max = 999
     default_limit = 9900
@@ -391,22 +415,11 @@ def load_items(ko_lang: dict[int, str]) -> list[dict]:
         if isinstance(raw_limit, int) and raw_limit > 0:
             default_limit = raw_limit
 
-    item_table = locate_table(text, "Item")
-    if not item_table:
-        print("[warn] Item table not found", file=sys.stderr)
-        return []
-
     results: list[dict] = []
     seen_ids: set[int] = set()
 
-    for base_id, body in iter_entries(item_table):
-        name = parse_field(body, "ItemName")
-        name_id = parse_field(body, "NameID")
-
-        cleaned = clean_name(name)
-        if cleaned is None and isinstance(name_id, int):
-            alt = ko_lang.get(name_id)
-            cleaned = clean_name(alt)
+    for base_id, body in table_rows(text, "Item"):
+        cleaned = names.get(base_id) or translated_name(body, ko_lang)
         if cleaned is None:
             continue
 
@@ -443,13 +456,7 @@ def load_items(ko_lang: dict[int, str]) -> list[dict]:
 # ---------------------------------------------------------------------------
 
 
-def load_martials(ko_lang: dict[int, str]) -> list[dict]:
-    if not MARTIAL_FILE.exists():
-        print(f"[warn] martial file missing: {MARTIAL_FILE}", file=sys.stderr)
-        return []
-
-    text = MARTIAL_FILE.read_text(encoding="utf-8", errors="replace")
-
+def load_martials(text: str, ko_lang: dict[int, str]) -> list[dict]:
     default_rank = "RT_White"
     default_depart = "DepartEnumType.DET_NeiGong"
     default_body = locate_table(text, "MartialDefault")
@@ -461,22 +468,11 @@ def load_martials(ko_lang: dict[int, str]) -> list[dict]:
         if raw_depart:
             default_depart = str(raw_depart)
 
-    martial_table = locate_table(text, "Martial")
-    if not martial_table:
-        print("[warn] Martial table not found", file=sys.stderr)
-        return []
-
     results: list[dict] = []
     seen_ids: set[int] = set()
 
-    for base_id, body in iter_entries(martial_table):
-        name_id = parse_field(body, "NameID")
-        name = None
-        if isinstance(name_id, int):
-            name = ko_lang.get(name_id)
-        cleaned = clean_name(name)
-        if cleaned is None:
-            cleaned = clean_name(parse_field(body, "Name"))
+    for base_id, body in table_rows(text, "Martial"):
+        cleaned = translated_name(body, ko_lang) or clean_name(parse_field(body, "Name"))
         if cleaned is None:
             continue
 
@@ -503,13 +499,7 @@ def load_martials(ko_lang: dict[int, str]) -> list[dict]:
 # ---------------------------------------------------------------------------
 
 
-def load_gifts(ko_lang: dict[int, str]) -> list[dict]:
-    if not GIFT_FILE.exists():
-        print(f"[warn] gift file missing: {GIFT_FILE}", file=sys.stderr)
-        return []
-
-    text = GIFT_FILE.read_text(encoding="utf-8", errors="replace")
-
+def load_gifts(text: str, ko_lang: dict[int, str]) -> list[dict]:
     default_rank = "RT_White"
     default_body = locate_table(text, "GiftDefault")
     if default_body:
@@ -517,22 +507,11 @@ def load_gifts(ko_lang: dict[int, str]) -> list[dict]:
         if raw_rank:
             default_rank = str(raw_rank)
 
-    gift_table = locate_table(text, "Gift")
-    if not gift_table:
-        print("[warn] Gift table not found", file=sys.stderr)
-        return []
-
     results: list[dict] = []
     seen_ids: set[int] = set()
 
-    for base_id, body in iter_entries(gift_table):
-        name_id = parse_field(body, "NameID")
-        name = None
-        if isinstance(name_id, int):
-            name = ko_lang.get(name_id)
-        cleaned = clean_name(name)
-        if cleaned is None:
-            cleaned = clean_name(parse_field(body, "Name"))
+    for base_id, body in table_rows(text, "Gift"):
+        cleaned = translated_name(body, ko_lang) or clean_name(parse_field(body, "Name"))
         if cleaned is None:
             continue
 
@@ -556,32 +535,19 @@ def load_gifts(ko_lang: dict[int, str]) -> list[dict]:
 # ---------------------------------------------------------------------------
 
 
-def load_roles(ko_lang: dict[int, str]) -> dict[str, str]:
-    if not ROLE_FILE.exists():
-        print(f"[warn] role file missing: {ROLE_FILE}", file=sys.stderr)
-        return {}
-
-    text = ROLE_FILE.read_text(encoding="utf-8", errors="replace")
-
+def load_roles(tables: dict[str, str], ko_lang: dict[int, str]) -> dict[str, str]:
     default_role_id = 1020101001
-    default_body = locate_table(text, "RoleDefault")
+    default_body = locate_table(tables["Role.lua"], "RoleDefault")
     if default_body:
         raw_rid = parse_field(default_body, "RoleID")
         if isinstance(raw_rid, int):
             default_role_id = raw_rid
 
-    role_table = locate_table(text, "Role")
-    if not role_table:
-        print("[warn] Role table not found", file=sys.stderr)
-        return {}
-
     roles: dict[str, str] = {}
 
-    for base_id, body in iter_entries(role_table):
-        name_id = parse_field(body, "NameID")
-        cleaned = None
-        if isinstance(name_id, int):
-            cleaned = clean_name(ko_lang.get(name_id))
+    rows = (row for asset in ROLE_ASSETS for row in table_rows(tables[asset], "Role"))
+    for base_id, body in rows:
+        cleaned = translated_name(body, ko_lang)
         if cleaned is None:
             surname_id = parse_field(body, "SurnameID")
             given_id = parse_field(body, "GivennameID")
@@ -623,23 +589,41 @@ def build_js(data: dict) -> str:
     )
 
 
-def main() -> int:
-    if not REA_DIR.exists():
-        print(f"[error] REA_DIR does not exist: {REA_DIR}", file=sys.stderr)
-        return 1
+def load_game_tables() -> dict[str, str]:
+    import UnityPy
 
+    names = {"Config.lua", "Item.lua", "Martial.lua", "Gift.lua", *ROLE_ASSETS}
+    scripts = {}
+    for obj in UnityPy.load(str(GAME_ASSETS)).objects:
+        if obj.type.name == "TextAsset":
+            asset = obj.read()
+            if asset.m_Name in names:
+                scripts[asset.m_Name] = asset.m_Script
+    return scripts
+
+
+def main() -> int:
     ko_lang = load_ko_lang()
+    if not ko_lang:
+        print(f"[error] no Korean language entries: {KO_LANG_DIR}", file=sys.stderr)
+        return 1
+    for key, name in KO_NAME_ADDITIONS.items():
+        ko_lang.setdefault(key, name)
     print(f"[info] ko_lang entries: {len(ko_lang)}")
 
-    items = load_items(ko_lang)
-    martials = load_martials(ko_lang)
-    gifts = load_gifts(ko_lang)
-    roles = load_roles(ko_lang)
+    tables = load_game_tables()
+    version = re.search(r'^CLIENT_VERSION\s*=\s*"([\d.]+)"', tables["Config.lua"], re.MULTILINE)
+    if version is None:
+        raise RuntimeError("CLIENT_VERSION not found in Config.lua")
+    items = load_items(tables["Item.lua"], ko_lang)
+    martials = load_martials(tables["Martial.lua"], ko_lang)
+    gifts = load_gifts(tables["Gift.lua"], ko_lang)
+    roles = load_roles(tables, ko_lang)
 
     data = {
         "meta": {
-            "gameVersion": "v1.3.5",
-            "steamBuildId": "26914657",
+            "gameVersion": f"v{version[1]}",
+            "steamBuildId": BUILD_ID,
             "krPatch": "v1.0",
         },
         "items": items,
