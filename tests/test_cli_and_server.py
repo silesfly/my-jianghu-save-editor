@@ -130,6 +130,24 @@ class TestCliAndServer(unittest.TestCase):
         )
         self.assertEqual(total, 9999)
 
+    def test_cli_edits_the_started_scenario_after_an_unstarted_one(self) -> None:
+        save_path = Path(self.td, "TwoScripts.sav")
+        doc = ed.SaveDoc.parse(ed.create_demo_save())
+        unstarted = bytearray(len(doc.tables[ed.T00][0]))
+        ed._put_u32(unstarted, 0x10, 1)
+        doc.tables[ed.T00].insert(0, unstarted)
+        save_path.write_bytes(doc.serialize())
+
+        rc, out = self._run_cli(["info", str(save_path)])
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(json.loads(out)["summary"]["mainRoleId"], 8)
+
+        rc, out = self._run_cli(["edit", str(save_path), "--coin", "4321"])
+        self.assertEqual(rc, 0, out)
+        edited = ed.SaveDoc.parse(save_path.read_bytes())
+        self.assertEqual(bytes(edited.tables[ed.T00][0]), bytes(unstarted))
+        self.assertEqual(ed._u32(edited.tables[ed.T00][1], 0x38), 4321)
+
     def test_cli_edit_updates_the_framed_save_length(self) -> None:
         save_path = Path(self.td, "Save.sav")
         t13 = b"\x6b" * 0x4D0

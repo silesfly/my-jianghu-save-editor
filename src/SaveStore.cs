@@ -404,7 +404,17 @@ namespace MyJianghuSaveEditor
             {
                 return 0;
             }
-            return BitConverter.ToUInt32(data, HeaderSize + 4 + 0x38);
+            // v1.3.6 keeps one record per unlocked scenario; unstarted ones have no main role.
+            int first = HeaderSize + 4;
+            for (uint r = 0; r < count; r++)
+            {
+                int rec = first + ((int)r * TableSizes[0]);
+                if (BitConverter.ToUInt32(data, rec + 0x14) != 0)
+                {
+                    return BitConverter.ToUInt32(data, rec + 0x38);
+                }
+            }
+            return BitConverter.ToUInt32(data, first + 0x38);
         }
 
         public static uint ReadSilverOrZero(byte[] data)

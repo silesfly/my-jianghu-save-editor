@@ -284,7 +284,7 @@
     const scriptTable = model.tables[ROLE_SCRIPT_TABLE];
     model.hasScript = scriptTable.records.length > 0;
     if (model.hasScript) {
-      const rec = scriptTable.records[0];
+      const rec = activeScriptRecord(scriptTable.records);
       model.scriptId = readU32(rec, 0x10);
       model.mainRoleId = readU32(rec, 0x14);
       model.curMap = readU32(rec, 0x18);
@@ -441,7 +441,15 @@
     if (!model.tables[ROLE_SCRIPT_TABLE].records.length) {
       throw new Error('시나리오 진행 데이터가 없는 세이브입니다.');
     }
-    return model.tables[ROLE_SCRIPT_TABLE].records[0];
+    return activeScriptRecord(model.tables[ROLE_SCRIPT_TABLE].records);
+  }
+
+  // v1.3.6 keeps one record per unlocked scenario; unstarted ones have no main role.
+  function activeScriptRecord(records) {
+    for (const rec of records) {
+      if (readU32(rec, 0x14) !== 0) return rec;
+    }
+    return records[0];
   }
 
   function setScriptField(model, field, value) {

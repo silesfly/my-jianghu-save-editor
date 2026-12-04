@@ -255,6 +255,15 @@ namespace MyJianghuSaveEditor
             AssertTrue(SaveStore.ReadCoinOrZero(title) == 0U, "ReadCoinOrZero returns 0 on title save");
             AssertTrue(SaveStore.ReadCoinOrZero(story) == 777777U, "ReadCoinOrZero reads story coin");
             AssertTrue(SaveStore.ReadSilverOrZero(story) == 88888U, "ReadSilverOrZero reads silver");
+            int firstScript = SaveStore.HeaderSize + 4;
+            byte[] twoScripts = new byte[story.Length + SaveStore.TableSizes[0]];
+            Array.Copy(story, twoScripts, firstScript);
+            Array.Copy(story, firstScript, twoScripts, firstScript + SaveStore.TableSizes[0], story.Length - firstScript);
+            WriteUInt32LE(twoScripts, SaveStore.HeaderSize, 2U);
+            WriteUInt32LE(twoScripts, firstScript + 0x10, 1U);
+            WriteUInt32LE(twoScripts, firstScript + 0x38, 5U);
+            SaveStore.ValidateSaveBytes(twoScripts);
+            AssertTrue(SaveStore.ReadCoinOrZero(twoScripts) == 777777U, "ReadCoinOrZero reads the started scenario after an unstarted one");
             byte[] oldT13 = BuildSyntheticSave(777777U, 33333U, true, 0x350);
             byte[] newT13 = BuildSyntheticSave(777777U, 44444U, true, 0x4d0, true);
             AssertTrue(SaveStore.ReadSilverOrZero(oldT13) == 33333U, "ReadSilverOrZero follows the legacy T13 width");

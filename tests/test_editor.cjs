@@ -53,7 +53,7 @@ test('Language & Hygiene Audit', () => {
     'src/editor-core.js',
     'src/editor-ui.js',
     'src/editor-page.html',
-    'dist/MyJianghuSaveEditor-v1.1.3.html'
+    'dist/MyJianghuSaveEditor-v1.1.4.html'
   ]) {
     const text = fs.readFileSync(path.join(ROOT, rel), 'utf8');
     assert.ok(!HANZI_RE.test(text), `${rel}: contains Hanzi`);
@@ -61,7 +61,7 @@ test('Language & Hygiene Audit', () => {
     assert.ok(!text.includes('실험적'), `${rel}: contains forbidden word`);
   }
 
-  const distPath = path.join(DIST, 'MyJianghuSaveEditor-v1.1.3.html');
+  const distPath = path.join(DIST, 'MyJianghuSaveEditor-v1.1.4.html');
   const distText = fs.readFileSync(distPath, 'utf8');
   const distSize = fs.statSync(distPath).size;
 
@@ -169,6 +169,20 @@ test('Editing saves preserves the unframed and framed T13 layouts', () => {
       assert.strictEqual(Codec.validate(bytes).ok, false);
     }
   }
+});
+
+test('Edits target the started scenario after an unstarted one', () => {
+  const model = Codec.parse(Codec.createDemoSave());
+  const unstarted = new Uint8Array(model.tables[0].records[0].length);
+  unstarted[0x10] = 1;
+  model.tables[0].records.unshift(unstarted);
+  const session = Core.createSession();
+  session.loadBytes(Buffer.from(Codec.serialize(model)));
+  assert.strictEqual(session.getSummary().mainRoleId, 8);
+  session.setScriptField('coin', 4321);
+  const edited = Codec.parse(Buffer.from(session.toBytes()));
+  assert.deepStrictEqual(Buffer.from(edited.tables[0].records[0]), Buffer.from(unstarted));
+  assert.strictEqual(Buffer.from(edited.tables[0].records[1]).readUInt32LE(0x38), 4321);
 });
 
 test('All Codec & Session Mutations + Bounds Enforcement', () => {

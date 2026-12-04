@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""몽강호 세이브 에디터 v1.1.3 — Python CLI 및 로컬 루프백 서버 (표준 라이브러리 전용)."""
+"""몽강호 세이브 에디터 v1.1.4 — Python CLI 및 로컬 루프백 서버 (표준 라이브러리 전용)."""
 
 from __future__ import annotations
 
@@ -257,6 +257,10 @@ class SaveDoc:
     def t00(self) -> bytearray:
         if not self.has_script:
             raise ValidationError("타이틀 화면 세이브에는 시나리오 진행 데이터가 없습니다.")
+        # v1.3.6 keeps one record per unlocked scenario; unstarted ones have no main role.
+        for rec in self.tables[T00]:
+            if _u32(rec, 0x14):
+                return rec
         return self.tables[T00][0]
 
     @property
@@ -935,7 +939,7 @@ def _find_html_path(explicit_html: str | None = None) -> Path:
         if p.is_file():
             return p
         raise MyjhError(f"지정한 HTML 파일을 찾을 수 없습니다: {p}")
-    rel = Path("dist") / "MyJianghuSaveEditor-v1.1.3.html"
+    rel = Path("dist") / "MyJianghuSaveEditor-v1.1.4.html"
     for base in (Path(__file__).resolve().parent, Path.cwd().resolve()):
         c = base / rel
         if c.is_file():
